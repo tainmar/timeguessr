@@ -9,7 +9,8 @@ COPY web/ ./
 RUN npm run build
 
 # ---- Backend ----
-FROM rust:1-bookworm AS server
+# Same version as RUST_VERSION in .github/workflows/ci.yml.
+FROM rust:1.100.1-bookworm AS server
 WORKDIR /app/server
 # Build dependencies first so they are cached between code changes. `cargo clean` must
 # remove the empty program, or Cargo can ship it instead of the app: COPY keeps file dates,

@@ -9,6 +9,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Same version as the Dockerfile.
+  RUST_VERSION: 1.100.1
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -17,8 +21,9 @@ jobs:
         working-directory: server
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_VERSION }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -42,6 +47,32 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  # The other jobs never use the Dockerfile, so a broken image would only show up in production.
+  docker:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t timeguessr .
+      - name: Start it and check that it serves the API and the frontend
+        run: |
+          docker run -d --name app --network host \
+            -e DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres timeguessr
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://localhost:8080/api/health
+          curl -fsS http://localhost:8080/ | grep 'id="root"'
+      - name: Show the app's logs
+        if: failure()
+        run: docker ps -a && docker logs app
+
   e2e:
     needs: [backend, frontend]
     # Playwright 1.56 has no browsers for Ubuntu 26.04, which `ubuntu-latest` now points to.
@@ -60,7 +91,9 @@ jobs:
       E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/timeguessr_e2e
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: server

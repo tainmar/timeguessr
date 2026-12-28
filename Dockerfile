@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # ---- Frontend ----
-FROM node:22-bookworm-slim AS web
+FROM node:26-trixie-slim AS web
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -10,7 +10,7 @@ RUN npm run build
 
 # ---- Backend ----
 # Same version as RUST_VERSION in .github/workflows/ci.yml.
-FROM rust:1.100.1-bookworm AS server
+FROM rust:1.100.1-trixie AS server
 WORKDIR /app/server
 # Build dependencies first so they are cached between code changes. `cargo clean` must
 # remove the empty program, or Cargo can ship it instead of the app: COPY keeps file dates,
@@ -24,7 +24,7 @@ COPY server/ ./
 RUN cargo build --release --locked
 
 # ---- Runtime ----
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \

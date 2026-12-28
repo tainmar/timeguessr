@@ -1,8 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
-import maplibregl from "maplibre-gl";
+import * as maplibregl from "maplibre-gl";
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { englishMapStyle } from "../lib/mapStyle";
 import { boundsOf, type LngLat } from "../lib/geo";
+
+maplibregl.setWorkerUrl(workerUrl);
 
 export interface MapMarker {
   id: string;

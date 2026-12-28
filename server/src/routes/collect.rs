@@ -5,7 +5,7 @@ use axum::Json;
 use chrono::{DateTime, Datelike, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
 use crate::domain::{self, Game, Progress, STATUS_COLLECTING};
@@ -18,10 +18,10 @@ use crate::util::{clean_line, validate_lat_lng};
 pub const MIN_YEAR: i32 = 1850;
 
 async fn participant_by_token(conn: &mut PgConnection, token: &str) -> AppResult<Progress> {
-    Ok(sqlx::query_as::<_, Progress>(&format!(
+    Ok(sqlx::query_as::<_, Progress>(AssertSqlSafe(format!(
         "SELECT {} FROM participant_progress WHERE token = $1",
         domain::PROGRESS_COLUMNS
-    ))
+    )))
     .bind(token)
     .fetch_one(conn)
     .await?)
@@ -49,9 +49,9 @@ pub async fn show(
     let game = domain::load_game(&mut conn, participant.game_id).await?;
     let sender = domain::load_sender(&mut conn, game.organizer_id).await?;
     let stats = domain::collection_stats(&mut conn, game.id).await?;
-    let photos = sqlx::query_as::<_, PhotoView>(&format!(
+    let photos = sqlx::query_as::<_, PhotoView>(AssertSqlSafe(format!(
         "SELECT {PHOTO_COLUMNS} FROM photos WHERE participant_id = $1 ORDER BY created_at"
-    ))
+    )))
     .bind(participant.id)
     .fetch_all(&mut *conn)
     .await?;
@@ -232,10 +232,10 @@ pub async fn upload(
             game.photos_per_participant
         )));
     }
-    let photo = sqlx::query_as::<_, PhotoView>(&format!(
+    let photo = sqlx::query_as::<_, PhotoView>(AssertSqlSafe(format!(
         "INSERT INTO photos (game_id, participant_id, year, lat, lng, width, height, image, thumb)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING {PHOTO_COLUMNS}"
-    ))
+    )))
     .bind(game.id)
     .bind(participant_id)
     .bind(year)
@@ -281,9 +281,9 @@ pub async fn update_photo(
 ) -> AppResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
     let (participant_id, _game) = lock_for_edit(&mut tx, &token).await?;
-    let current = sqlx::query_as::<_, PhotoView>(&format!(
+    let current = sqlx::query_as::<_, PhotoView>(AssertSqlSafe(format!(
         "SELECT {PHOTO_COLUMNS} FROM photos WHERE id = $1 AND participant_id = $2"
-    ))
+    )))
     .bind(photo_id)
     .bind(participant_id)
     .fetch_one(&mut *tx)
@@ -294,9 +294,9 @@ pub async fn update_photo(
         body.lng.unwrap_or(current.lng),
     )
     .map_err(AppError::BadRequest)?;
-    let photo = sqlx::query_as::<_, PhotoView>(&format!(
+    let photo = sqlx::query_as::<_, PhotoView>(AssertSqlSafe(format!(
         "UPDATE photos SET year = $2, lat = $3, lng = $4 WHERE id = $1 RETURNING {PHOTO_COLUMNS}"
-    ))
+    )))
     .bind(photo_id)
     .bind(year)
     .bind(lat)

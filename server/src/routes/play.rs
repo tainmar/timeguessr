@@ -11,7 +11,7 @@ use chrono::{DateTime, Datelike, Utc};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
 use crate::domain::{self, Game, STATUS_FINISHED, STATUS_READY};
@@ -25,10 +25,10 @@ const TEAM_HEADER: &str = "x-team-token";
 const YEAR_MARGIN: i32 = 5;
 
 async fn game_by_code(conn: &mut PgConnection, code: &str) -> AppResult<Game> {
-    let game = sqlx::query_as::<_, Game>(&format!(
+    let game = sqlx::query_as::<_, Game>(AssertSqlSafe(format!(
         "SELECT {} FROM games WHERE play_code = $1",
         domain::GAME_COLUMNS
-    ))
+    )))
     .bind(code.to_lowercase())
     .fetch_optional(&mut *conn)
     .await?
@@ -108,9 +108,9 @@ pub async fn join(
     let mut tx = state.db.begin().await?;
     let game = game_by_code(&mut tx, &code).await?;
 
-    let existing = sqlx::query_as::<_, Team>(&format!(
+    let existing = sqlx::query_as::<_, Team>(AssertSqlSafe(format!(
         "SELECT {TEAM_COLUMNS} FROM teams WHERE game_id = $1 AND lower(name) = lower($2)"
-    ))
+    )))
     .bind(game.id)
     .bind(&name)
     .fetch_optional(&mut *tx)
@@ -198,10 +198,10 @@ async fn team_for(
 ) -> AppResult<Team> {
     let token = team_token(headers)
         .ok_or_else(|| AppError::Forbidden("Join the game with a team name first.".into()))?;
-    let team = sqlx::query_as::<_, Team>(&format!(
+    let team = sqlx::query_as::<_, Team>(AssertSqlSafe(format!(
         "SELECT {TEAM_COLUMNS} FROM teams WHERE token = $1 {}",
         if lock { "FOR UPDATE" } else { "" }
-    ))
+    )))
     .bind(token)
     .fetch_optional(conn)
     .await?

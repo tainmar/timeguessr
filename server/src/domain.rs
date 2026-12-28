@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
 use crate::config::Config;
@@ -53,21 +53,21 @@ impl Game {
 }
 
 pub async fn load_game(conn: &mut PgConnection, id: Uuid) -> AppResult<Game> {
-    Ok(
-        sqlx::query_as::<_, Game>(&format!("SELECT {GAME_COLUMNS} FROM games WHERE id = $1"))
-            .bind(id)
-            .fetch_one(conn)
-            .await?,
-    )
+    Ok(sqlx::query_as::<_, Game>(AssertSqlSafe(format!(
+        "SELECT {GAME_COLUMNS} FROM games WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Row lock on the game: `FOR UPDATE` for state transitions, `FOR SHARE` for writes
 /// that must not interleave with a transition (e.g. an upload racing "game ready").
 pub async fn lock_game(conn: &mut PgConnection, id: Uuid, exclusive: bool) -> AppResult<Game> {
     let lock = if exclusive { "FOR UPDATE" } else { "FOR SHARE" };
-    Ok(sqlx::query_as::<_, Game>(&format!(
+    Ok(sqlx::query_as::<_, Game>(AssertSqlSafe(format!(
         "SELECT {GAME_COLUMNS} FROM games WHERE id = $1 {lock}"
-    ))
+    )))
     .bind(id)
     .fetch_one(conn)
     .await?)
@@ -114,18 +114,18 @@ pub async fn participant_progress(
     conn: &mut PgConnection,
     participant_id: Uuid,
 ) -> AppResult<Progress> {
-    Ok(sqlx::query_as::<_, Progress>(&format!(
+    Ok(sqlx::query_as::<_, Progress>(AssertSqlSafe(format!(
         "SELECT {PROGRESS_COLUMNS} FROM participant_progress WHERE id = $1"
-    ))
+    )))
     .bind(participant_id)
     .fetch_one(conn)
     .await?)
 }
 
 pub async fn game_progress(conn: &mut PgConnection, game_id: Uuid) -> AppResult<Vec<Progress>> {
-    Ok(sqlx::query_as::<_, Progress>(&format!(
+    Ok(sqlx::query_as::<_, Progress>(AssertSqlSafe(format!(
         "SELECT {PROGRESS_COLUMNS} FROM participant_progress WHERE game_id = $1 ORDER BY created_at, email"
-    ))
+    )))
     .bind(game_id)
     .fetch_all(conn)
     .await?)

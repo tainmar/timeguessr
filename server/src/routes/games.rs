@@ -5,7 +5,7 @@ use axum::Json;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
 use crate::auth::Organizer;
@@ -770,9 +770,9 @@ async fn transition(
         STATUS_READY => ", finished_at = NULL",
         _ => "",
     };
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "UPDATE games SET status = $2, updated_at = now() {timestamp} WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .bind(to)
     .execute(&mut *tx)

@@ -11,11 +11,14 @@ RUN npm run build
 # ---- Backend ----
 FROM rust:1-bookworm AS server
 WORKDIR /app/server
-# Build dependencies first so they are cached between code changes.
+# Build dependencies first so they are cached between code changes. `cargo clean` must
+# remove the empty program, or Cargo can ship it instead of the app: COPY keeps file dates,
+# so the real sources may look older than it.
 COPY server/Cargo.toml server/Cargo.lock ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs \
     && cargo build --release --locked \
-    && rm -rf src target/release/deps/timeguessr* target/release/timeguessr*
+    && cargo clean --release --locked -p timeguessr \
+    && rm -rf src
 COPY server/ ./
 RUN cargo build --release --locked
 

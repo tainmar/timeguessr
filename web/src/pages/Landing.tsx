@@ -121,7 +121,13 @@ export default function Landing() {
           <p>Share the link or QR code. Teams guess when and where: up to 1,000 points per photo, live leaderboard.</p>
         </div>
       </section>
-      <footer className="footer">Made for teams who like a good guess. Maps © OpenStreetMap contributors.</footer>
+      <footer className="footer">
+        Made for teams who like a good guess. Inspired by the original{" "}
+        <a href="https://timeguessr.com/?ref=timeguessr.procrastination.land" target="_blank" rel="noopener">
+          TimeGuessr
+        </a>
+        . Maps © OpenStreetMap contributors.
+      </footer>
     </div>
   );
 }

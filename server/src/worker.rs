@@ -5,6 +5,8 @@
 use std::time::Duration;
 
 use chrono::{DateTime, Days, Utc};
+use sqlx::PgConnection;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::domain::{self, CollectionEmailKind};
@@ -69,73 +71,82 @@ pub async fn process_outbox(state: &AppState) -> AppResult<usize> {
 
     let count = batch.len();
     for email in batch {
-        let delivery = Delivery {
-            id: email.id,
-            to: &email.to_email,
-            subject: &email.subject,
-            html: &email.html,
-            text: &email.text_body,
-            reply_to: email.reply_to.as_deref(),
-        };
-        match sender::send(&state.http, &state.config, &delivery).await {
-            Ok(provider_id) => {
-                sqlx::query(
-                    "UPDATE emails SET status = 'sent', sent_at = now(), provider_id = $2, last_error = NULL, locked_until = NULL WHERE id = $1",
-                )
-                .bind(email.id)
-                .bind(provider_id)
-                .execute(&state.db)
-                .await?;
-            }
-            Err(SendError::QuotaExceeded(message)) => {
-                // Provider's daily quota: wait until the next UTC day.
-                let tomorrow = next_utc_midnight(Utc::now()) + chrono::Duration::minutes(5);
-                tracing::warn!(email = %email.id, %message, "email quota exceeded, deferring");
-                reschedule(
-                    state,
-                    email.id,
-                    tomorrow,
-                    &format!("Deferred: {message}"),
-                    true,
-                )
-                .await?;
-            }
-            Err(SendError::Retry { message, after }) if email.attempts < MAX_ATTEMPTS => {
-                let backoff =
-                    after.unwrap_or(Duration::from_secs(30 * (email.attempts as u64).pow(2)));
-                let at = Utc::now() + chrono::Duration::from_std(backoff).unwrap_or_default();
-                tracing::warn!(email = %email.id, %message, "email send failed, retrying");
-                reschedule(state, email.id, at, &message, false).await?;
-            }
-            Err(SendError::Retry { message, .. }) | Err(SendError::Permanent(message)) => {
-                tracing::error!(email = %email.id, %message, "email permanently failed");
-                sqlx::query("UPDATE emails SET status = 'failed', last_error = $2, locked_until = NULL WHERE id = $1")
-                    .bind(email.id)
-                    .bind(&message)
-                    .execute(&state.db)
-                    .await?;
-                if let (Some(organizer_id), true) =
-                    (email.organizer_id, email.participant_id.is_some())
-                {
-                    let mut conn = state.db.acquire().await?;
-                    notifications::notify(
-                        &mut conn,
-                        &state.config,
-                        organizer_id,
-                        &EmailFailed {
-                            game_id: email.game_id,
-                            recipient: email.to_email.clone(),
-                            error: message,
-                        },
-                    )
-                    .await?;
-                }
-            }
-        }
+        // Only real work gets a trace, not the polling (see `telemetry::SqlxSpans`).
+        let span = tracing::info_span!(
+            "deliver email",
+            email.id = %email.id,
+            email.attempt = email.attempts,
+        );
+        deliver(state, email).instrument(span).await?;
         // Stay well under Resend's per-second rate limit.
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     Ok(count)
+}
+
+async fn deliver(state: &AppState, email: QueuedEmail) -> AppResult<()> {
+    let delivery = Delivery {
+        id: email.id,
+        to: &email.to_email,
+        subject: &email.subject,
+        html: &email.html,
+        text: &email.text_body,
+        reply_to: email.reply_to.as_deref(),
+    };
+    match sender::send(&state.http, &state.config, &delivery).await {
+        Ok(provider_id) => {
+            sqlx::query(
+                "UPDATE emails SET status = 'sent', sent_at = now(), provider_id = $2, last_error = NULL, locked_until = NULL WHERE id = $1",
+            )
+            .bind(email.id)
+            .bind(provider_id)
+            .execute(&state.db)
+            .await?;
+        }
+        Err(SendError::QuotaExceeded(message)) => {
+            // Provider's daily quota: wait until the next UTC day.
+            let tomorrow = next_utc_midnight(Utc::now()) + chrono::Duration::minutes(5);
+            tracing::warn!(email = %email.id, %message, "email quota exceeded, deferring");
+            reschedule(
+                state,
+                email.id,
+                tomorrow,
+                &format!("Deferred: {message}"),
+                true,
+            )
+            .await?;
+        }
+        Err(SendError::Retry { message, after }) if email.attempts < MAX_ATTEMPTS => {
+            let backoff = after.unwrap_or(Duration::from_secs(30 * (email.attempts as u64).pow(2)));
+            let at = Utc::now() + chrono::Duration::from_std(backoff).unwrap_or_default();
+            tracing::warn!(email = %email.id, %message, "email send failed, retrying");
+            reschedule(state, email.id, at, &message, false).await?;
+        }
+        Err(SendError::Retry { message, .. }) | Err(SendError::Permanent(message)) => {
+            tracing::error!(email = %email.id, %message, "email permanently failed");
+            sqlx::query("UPDATE emails SET status = 'failed', last_error = $2, locked_until = NULL WHERE id = $1")
+                .bind(email.id)
+                .bind(&message)
+                .execute(&state.db)
+                .await?;
+            if let (Some(organizer_id), true) = (email.organizer_id, email.participant_id.is_some())
+            {
+                let mut conn = state.db.acquire().await?;
+                notifications::notify(
+                    &mut conn,
+                    &state.config,
+                    organizer_id,
+                    &EmailFailed {
+                        game_id: email.game_id,
+                        recipient: email.to_email.clone(),
+                        error: message,
+                    },
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn reschedule(
@@ -191,55 +202,68 @@ async fn send_due_reminders(state: &AppState) -> AppResult<()> {
         let Some((reminder_id, game_id)) = due else {
             return Ok(());
         };
-
-        // After downtime several reminders of a game can be overdue: send only one.
-        sqlx::query(
-            "UPDATE reminders SET status = 'skipped', processed_at = now()
-             WHERE game_id = $1 AND id <> $2 AND status = 'scheduled' AND send_at <= now()",
-        )
-        .bind(game_id)
-        .bind(reminder_id)
-        .execute(&mut *tx)
-        .await?;
-
-        let game = domain::lock_game(&mut tx, game_id, false).await?;
-        let mut recipients = 0i64;
-        let status = if game.status == domain::STATUS_COLLECTING {
-            let sender = domain::load_sender(&mut tx, game.organizer_id).await?;
-            let stats = domain::collection_stats(&mut tx, game.id).await?;
-            let pending: Vec<_> = domain::game_progress(&mut tx, game.id)
-                .await?
-                .into_iter()
-                .filter(|p| !p.ready)
-                .collect();
-            for participant in &pending {
-                domain::enqueue_collection_email(
-                    &mut tx,
-                    &state.config,
-                    &game,
-                    &sender,
-                    participant,
-                    stats,
-                    CollectionEmailKind::Reminder,
-                )
-                .await?;
-            }
-            recipients = pending.len() as i64;
-            "sent"
-        } else {
-            "skipped"
-        };
-        sqlx::query(
-            "UPDATE reminders SET status = $2, processed_at = now(), recipients = $3 WHERE id = $1",
-        )
-        .bind(reminder_id)
-        .bind(status)
-        .bind(recipients as i32)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        tracing::info!(%reminder_id, %game_id, recipients, status, "reminder processed");
+        let span =
+            tracing::info_span!("process reminder", reminder.id = %reminder_id, game.id = %game_id);
+        process_reminder(state, tx, reminder_id, game_id)
+            .instrument(span)
+            .await?;
     }
+}
+
+async fn process_reminder(
+    state: &AppState,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    reminder_id: Uuid,
+    game_id: Uuid,
+) -> AppResult<()> {
+    // After downtime several reminders of a game can be overdue: send only one.
+    sqlx::query(
+        "UPDATE reminders SET status = 'skipped', processed_at = now()
+             WHERE game_id = $1 AND id <> $2 AND status = 'scheduled' AND send_at <= now()",
+    )
+    .bind(game_id)
+    .bind(reminder_id)
+    .execute(&mut *tx)
+    .await?;
+
+    let game = domain::lock_game(&mut tx, game_id, false).await?;
+    let mut recipients = 0i64;
+    let status = if game.status == domain::STATUS_COLLECTING {
+        let sender = domain::load_sender(&mut tx, game.organizer_id).await?;
+        let stats = domain::collection_stats(&mut tx, game.id).await?;
+        let pending: Vec<_> = domain::game_progress(&mut tx, game.id)
+            .await?
+            .into_iter()
+            .filter(|p| !p.ready)
+            .collect();
+        for participant in &pending {
+            domain::enqueue_collection_email(
+                &mut tx,
+                &state.config,
+                &game,
+                &sender,
+                participant,
+                stats,
+                CollectionEmailKind::Reminder,
+            )
+            .await?;
+        }
+        recipients = pending.len() as i64;
+        "sent"
+    } else {
+        "skipped"
+    };
+    sqlx::query(
+        "UPDATE reminders SET status = $2, processed_at = now(), recipients = $3 WHERE id = $1",
+    )
+    .bind(reminder_id)
+    .bind(status)
+    .bind(recipients as i32)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    tracing::info!(%reminder_id, %game_id, recipients, status, "reminder processed");
+    Ok(())
 }
 
 async fn notify_deadlines(state: &AppState) -> AppResult<()> {
@@ -252,22 +276,34 @@ async fn notify_deadlines(state: &AppState) -> AppResult<()> {
     .fetch_all(&mut *tx)
     .await?;
     for game_id in due {
-        let game = domain::load_game(&mut tx, game_id).await?;
-        let stats = domain::collection_stats(&mut tx, game_id).await?;
-        notifications::notify(
-            &mut tx,
-            &state.config,
-            game.organizer_id,
-            &DeadlineReached {
-                game_id,
-                game_name: game.name.clone(),
-                ready: stats.ready,
-                total: stats.total,
-                photos: stats.photos,
-            },
-        )
-        .await?;
+        let span = tracing::info_span!("notify deadline", game.id = %game_id);
+        notify_deadline(state, &mut tx, game_id)
+            .instrument(span)
+            .await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+async fn notify_deadline(
+    state: &AppState,
+    conn: &mut PgConnection,
+    game_id: Uuid,
+) -> AppResult<()> {
+    let game = domain::load_game(conn, game_id).await?;
+    let stats = domain::collection_stats(conn, game_id).await?;
+    notifications::notify(
+        conn,
+        &state.config,
+        game.organizer_id,
+        &DeadlineReached {
+            game_id,
+            game_name: game.name.clone(),
+            ready: stats.ready,
+            total: stats.total,
+            photos: stats.photos,
+        },
+    )
+    .await?;
     Ok(())
 }

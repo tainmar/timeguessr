@@ -9,33 +9,28 @@ mod routes;
 mod schedule;
 mod scoring;
 mod state;
+mod telemetry;
 mod util;
 mod worker;
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use sqlx::postgres::PgPoolOptions;
-use tracing_subscriber::EnvFilter;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 use crate::config::Config;
 use crate::state::AppState;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sqlx=warn,tower_http=info".into()),
-        )
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-        .init();
-
     let config = Config::from_env()?;
+    let db_options: PgConnectOptions = config.database_url.parse()?;
+    let traces = telemetry::init(&db_options);
+
     let db = PgPoolOptions::new()
         .max_connections(10)
         .acquire_timeout(Duration::from_secs(10))
-        .connect(&config.database_url)
+        .connect_with(db_options)
         .await?;
     sqlx::migrate!("./migrations").run(&db).await?;
 
@@ -55,6 +50,11 @@ async fn main() -> anyhow::Result<()> {
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    if let Some(traces) = traces {
+        if let Err(error) = traces.shutdown() {
+            tracing::warn!(%error, "last spans were not exported");
+        }
+    }
     Ok(())
 }
 

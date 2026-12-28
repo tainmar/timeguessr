@@ -1,6 +1,8 @@
 use std::time::Duration;
 
 use serde_json::json;
+use tracing::field::Empty;
+use tracing::Instrument;
 
 use crate::config::{Config, MailDriver};
 
@@ -41,6 +43,9 @@ pub async fn send(
     }
 }
 
+const RESEND_HOST: &str = "api.resend.com";
+const RESEND_URL: &str = "https://api.resend.com/emails";
+
 async fn send_resend(
     http: &reqwest::Client,
     config: &Config,
@@ -57,8 +62,19 @@ async fn send_resend(
     if let Some(reply_to) = email.reply_to {
         body["reply_to"] = json!(reply_to);
     }
+    // reqwest has no spans of its own.
+    let span = tracing::info_span!(
+        "resend",
+        otel.name = "POST",
+        otel.kind = "client",
+        otel.status_code = Empty,
+        http.request.method = "POST",
+        http.response.status_code = Empty,
+        server.address = RESEND_HOST,
+        url.full = RESEND_URL,
+    );
     let response = http
-        .post("https://api.resend.com/emails")
+        .post(RESEND_URL)
         .bearer_auth(key)
         // Resend dedupes identical requests with the same key for 24h, so a retry after
         // a timeout (or two workers racing during a deploy) never sends twice.
@@ -66,20 +82,28 @@ async fn send_resend(
         .json(&body)
         .timeout(Duration::from_secs(20))
         .send()
+        .instrument(span.clone())
         .await
-        .map_err(|e| SendError::Retry {
-            message: format!("network error: {e}"),
-            after: None,
+        .map_err(|e| {
+            span.record("otel.status_code", "ERROR");
+            SendError::Retry {
+                message: format!("network error: {e}"),
+                after: None,
+            }
         })?;
 
     let status = response.status();
+    span.record("http.response.status_code", i64::from(status.as_u16()));
+    if !status.is_success() {
+        span.record("otel.status_code", "ERROR");
+    }
     let retry_after = response
         .headers()
         .get("retry-after")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_secs);
-    let payload: serde_json::Value = response.json().await.unwrap_or_default();
+    let payload: serde_json::Value = response.json().instrument(span).await.unwrap_or_default();
 
     if status.is_success() {
         return payload["id"]

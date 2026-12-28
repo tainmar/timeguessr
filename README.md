@@ -65,7 +65,7 @@ Railway sets the `OTEL_*` variables on services with tracing turned on. Locally 
 
 ## Local development
 
-Requirements: Rust (stable), Node 22, Postgres 14+.
+Requirements: Rust (stable), Node 26, Postgres 14+.
 
 ```sh
 createdb timeguessr

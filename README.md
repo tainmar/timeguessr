@@ -109,4 +109,5 @@ E2E_REMOTE=1 E2E_BASE_URL=https://timeguessr.procrastination.land RESEND_API_KEY
 ## Deployment (Railway)
 
 The `Dockerfile` builds the frontend and backend into one small image (`railway.json` sets the health check).
+CI builds that image and starts it, so a broken one fails the pull request.
 A Railway Postgres database provides `DATABASE_URL`. Secrets live only in Railway variables.

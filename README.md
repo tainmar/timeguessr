@@ -52,6 +52,17 @@ in the right country 1,000 km away, and nothing on the wrong side of the planet 
 - Notifications follow Laravel's notification design: each notification type declares the channels it goes
   `via` (database / mail) and how to render itself for each one (`server/src/notifications.rs`).
 
+## Tracing
+
+When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, the backend exports OpenTelemetry traces (`server/src/telemetry.rs`).
+Railway sets the `OTEL_*` variables on services with tracing turned on. Locally they are unset and nothing is exported.
+
+- Requests continue the trace started by Railway's edge. Spans carry the route template, never the concrete path,
+  because paths hold secret tokens.
+- Every sqlx query becomes a client span, built from the event sqlx logs when a statement completes.
+  New queries need no extra code.
+- The worker traces each email, reminder and deadline it processes. Its idle polling is not traced.
+
 ## Local development
 
 Requirements: Rust (stable), Node 22, Postgres 14+.
@@ -93,6 +104,7 @@ E2E_REMOTE=1 E2E_BASE_URL=https://timeguessr.procrastination.land RESEND_API_KEY
 | `ORGANIZER_EMAILS` | empty (anyone) | Optional allowlist: `a@x.com, @company.com` |
 | `MAX_PARTICIPANTS_PER_GAME` | 200 | |
 | `MAX_EMAILS_PER_ORGANIZER_PER_DAY` | 400 | Invitations, reminders and play links |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty (no traces) | Set by Railway when tracing is on, with the other `OTEL_*` variables |
 
 ## Deployment (Railway)
 

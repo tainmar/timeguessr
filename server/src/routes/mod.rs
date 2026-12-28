@@ -7,7 +7,7 @@ mod play;
 
 use std::path::PathBuf;
 
-use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -17,11 +17,11 @@ use serde_json::json;
 use tower_http::compression::CompressionLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
-use tower_http::trace::{DefaultOnResponse, TraceLayer};
-use tracing::Level;
+use tower_http::trace::TraceLayer;
 
 use crate::images::MAX_UPLOAD_BYTES;
 use crate::state::AppState;
+use crate::telemetry;
 
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
@@ -93,16 +93,8 @@ pub fn router(state: AppState) -> Router {
         .layer(middleware::from_fn(same_origin_writes))
         .layer(
             TraceLayer::new_for_http()
-                .make_span_with(|req: &Request| {
-                    // Log the route template, never the concrete path: paths carry secret tokens.
-                    let route = req
-                        .extensions()
-                        .get::<MatchedPath>()
-                        .map(|p| p.as_str().to_string())
-                        .unwrap_or_else(|| "static".into());
-                    tracing::info_span!("http", method = %req.method(), route = %route)
-                })
-                .on_response(DefaultOnResponse::new().level(Level::INFO)),
+                .make_span_with(telemetry::request_span)
+                .on_response(telemetry::on_response),
         )
         .layer(CompressionLayer::new())
         .layer(SetResponseHeaderLayer::overriding(

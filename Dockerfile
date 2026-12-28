@@ -9,7 +9,7 @@ COPY web/ ./
 RUN npm run build
 
 # ---- Backend ----
-# Same version as RUST_VERSION in .github/workflows/ci.yml.
+# CI reads its Rust version from this line.
 FROM rust:1.100.1-trixie AS server
 WORKDIR /app/server
 # Build dependencies first so they are cached between code changes. `cargo clean` must

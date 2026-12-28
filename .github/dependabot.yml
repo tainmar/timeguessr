@@ -1,0 +1,48 @@
+# Routine updates: one pull request a month per ecosystem, major versions apart.
+# Security updates ignore this schedule and the cooldown.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: [/web, /e2e]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        update-types: [minor, patch]
+      # Major versions of these only work together.
+      react:
+        patterns: [react, react-dom, "@types/react", "@types/react-dom"]
+
+  # Dependabot counts 0.8 -> 0.9 as a minor update, so breaking 0.x releases land in the group.
+  - package-ecosystem: cargo
+    directory: /server
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    ignore:
+      # Move to the next Node LTS by hand, together with `node-version` in ci.yml.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
